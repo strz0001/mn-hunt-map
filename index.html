@@ -233,20 +233,53 @@ const Recenter = L.Control.extend({
   }
 });
 map.addControl(new Recenter({position:'topright'}));
-Promise.all([
-  fetchGeo('https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/bdry_dnr_walk_in_access_sites/FeatureServer',0),
-  fetchGeo('https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/struc_dnr_walk_in_access_trails/FeatureServer',0),
-  fetchGeo('https://arcgis.metc.state.mn.us/arcgis/rest/services/LPH/Parks_GDRS/MapServer',2),
-  fetchDualRoads()
-]).then(function(res){
-  layers.wia.addData(res[0]); layers.trail.addData(res[1]); layers.wma.addData(res[2]); layers.road.addData(res[3]);
-  layers.wia.addTo(map); layers.wma.addTo(map); layers.roadGroup.addTo(map);
+const loadState = {wia:'loading', trail:'loading', wma:'loading', roads:'loading'};
+const loadCounts = {wia:0, trail:0, wma:0, roads:0};
+function updateStatus(){
+  const names = {wia:'WIA sites', trail:'trails', wma:'WMAs'};
+  const loaded = [], pending = [], failed = [];
+  ['wia','trail','wma'].forEach(function(k){
+    if(loadState[k]==='ok') loaded.push(loadCounts[k]+' '+names[k]);
+    else if(loadState[k]==='loading') pending.push(names[k]);
+    else failed.push(names[k]);
+  });
+  let text = loaded.length ? 'Loaded: '+loaded.join(', ')+'.' : 'Loading layers…';
+  if(pending.length && loaded.length) text += ' Still loading: '+pending.join(', ')+'.';
+  if(failed.length) text += ' Could not load: '+failed.join(', ')+'.';
+  if(loadState.roads==='ok') text += ' '+loadCounts.roads+' dual-named roads.';
+  else if(loadState.roads==='loading') text += ' Road names still loading.';
+  else text += ' Road names unavailable (sites are unaffected).';
+  if(loaded.length) text += ' Green=WIA, orange=WMA, purple dashed=access trails.';
+  if(loadState.roads==='ok') text += ' Road names show when zoomed in.';
+  document.getElementById('info').textContent = text;
+}
+function loadSiteLayer(key, promise, layer, addToMap){
+  promise.then(function(data){
+    layer.addData(data);
+    if(addToMap) layer.addTo(map);
+    loadCounts[key] = (data.features||[]).length;
+    loadState[key] = 'ok';
+    updateStatus();
+  }).catch(function(err){
+    console.error(err);
+    loadState[key] = 'error';
+    updateStatus();
+  });
+}
+loadSiteLayer('wia', fetchGeo('https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/bdry_dnr_walk_in_access_sites/FeatureServer',0), layers.wia, true);
+loadSiteLayer('trail', fetchGeo('https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/struc_dnr_walk_in_access_trails/FeatureServer',0), layers.trail, false);
+loadSiteLayer('wma', fetchGeo('https://arcgis.metc.state.mn.us/arcgis/rest/services/LPH/Parks_GDRS/MapServer',2), layers.wma, true);
+fetchDualRoads().then(function(data){
+  layers.road.addData(data);
+  layers.roadGroup.addTo(map);
   refreshRoadLabels();
-  const counts=[res[0].features.length,res[1].features.length,res[2].features.length,res[3].features.length];
-  document.getElementById('info').textContent='Loaded: '+counts[0]+' WIA sites, '+counts[1]+' trails, '+counts[2]+' WMAs, '+counts[3]+' dual-named roads. Green=WIA, orange=WMA, purple dashed=access trails. Road names show when zoomed in.';
+  loadCounts.roads = (data.features||[]).length;
+  loadState.roads = 'ok';
+  updateStatus();
 }).catch(function(err){
-  document.getElementById('info').textContent='Layer load error: '+err.message+'. Check cell signal or retry.';
   console.error(err);
+  loadState.roads = 'error';
+  updateStatus();
 });
 </script>
 </body>
