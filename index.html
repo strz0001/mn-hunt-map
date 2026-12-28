@@ -45,7 +45,13 @@
   .score-legend i{display:inline-block;width:12px;height:12px;margin-right:6px;border:1px solid rgba(0,0,0,.25);vertical-align:-1px}
   .score-legend .note{margin-top:4px;color:#333}
   .score-legend .note-short,.prospect-legend .note-short{display:none}
+  .score-slider{background:rgba(255,255,255,.94);border-radius:8px;box-shadow:0 1px 5px rgba(0,0,0,.35);padding:6px 10px;font:12px/1.35 sans-serif;width:210px}
+  .score-slider label{display:block;font-weight:bold;margin-bottom:2px}
+  .score-slider input[type=range]{display:block;width:100%;height:32px;margin:0;accent-color:#b2182b;cursor:pointer}
+  .score-slider .ends{display:flex;justify-content:space-between;color:#555;font-size:11px;margin-top:-2px}
   .leaflet-popup-content{max-width:240px}
+  /* Let popups draw above the controls (search, slider, legends) instead of under them. */
+  .leaflet-map-pane{z-index:auto}
   .leaflet-popup-pane{z-index:1200 !important}
   @media (max-width:520px){
     .leaflet-top.leaflet-left .leaflet-control-layers{max-height:32vh;overflow:auto;-webkit-overflow-scrolling:touch}
@@ -62,6 +68,11 @@
     /* Keep the attribution out of the legend row so both legends get room; script pins it to the bottom-right corner. */
     .leaflet-bottom.leaflet-right .leaflet-control-attribution{position:fixed;right:0;bottom:0;margin:0;max-width:40vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .leaflet-bottom.leaflet-right .prospect-legend{max-width:calc(50vw - 12px)}
+    /* Score slider: its own row under the search box and above the layer control, clear of the legends. */
+    .leaflet-top.leaflet-left .score-slider{width:min(230px,calc(100vw - 80px));padding:4px 10px 3px;font-size:12px}
+    .leaflet-top.leaflet-left .score-slider input[type=range]{height:30px}
+    /* Leave room for the slider under open search results on short phones. */
+    .hunt-search-results{max-height:min(25vh,200px)}
   }
 </style>
 </head>
@@ -303,8 +314,8 @@ scoreLegend.onAdd = function(){
     '<div><i style="background:#b2182b;border-radius:50%"></i>Higher (60–69)</div>'+
     '<div><i style="background:#ef8a62;border-radius:50%"></i>Middle (40–59)</div>'+
     '<div><i style="background:#fddbc7;border-radius:50%"></i>Lower (0–39)</div>'+
-    '<div class="note note-full">Scores WIA sites and WMAs by crops and cover within 1 mile, from the 2025 crop map, plus the 2026 pheasant prospects. Higher means more nearby corn or small grains together with grassland or wetland. Soybeans count as weaker food. This is not a bird count or measured productivity.</div>'+
-    '<div class="note note-short">Nearby 2025 crops and cover, plus 2026 prospects. Not a bird count.</div>';
+    '<div class="note note-full">Scores WIA sites and WMAs by crops and cover within 1 mile, plus the 2026 pheasant prospects and nearby open water. The score estimates 2026 crops from the 2025 crop map using the observed 2024-to-2025 rotation rates. Higher means more nearby corn or small grains together with grassland or wetland. Soybeans count as weaker food. A little nearby open water (lakes, ponds, rivers) adds a small bonus of up to 10%. This is not a bird count or measured productivity.</div>'+
+    '<div class="note note-short">Estimated 2026 crops (from 2025 map and rotation rates), cover, prospects, nearby water. Not a bird count.</div>';
   L.DomEvent.disableClickPropagation(div);
   return div;
 };
@@ -318,8 +329,9 @@ function scoreHtml(kind, id){
   const sc = scoreFor(kind, id);
   if(!sc) return '';
   return '<br><b>Habitat &amp; food score: '+esc(sc.score)+' ('+esc(sc.band)+')</b>'+
-    '<br>Within 1 mile: corn '+esc(sc.corn)+'%, small grains '+esc(sc.small)+'%, soybeans '+esc(sc.soy)+'%, grass/hay '+esc(sc.grass)+'%, wetland '+esc(sc.wet)+'%'+ 
-    '<br><span style="color:#444">Not a bird count.</span>';
+    '<br>Within 1 mile, estimated 2026: corn '+esc(sc.corn)+'%, small grains '+esc(sc.small)+'%, soybeans '+esc(sc.soy)+'%, grass/hay '+esc(sc.grass)+'%, wetland '+esc(sc.wet)+'%'+ 
+    (sc.water!=null ? '<br>Open water within 1 mile: '+esc(sc.water)+'%' : '')+
+    '<br><span style="color:#444">2026 crops are estimated from the 2025 crop map using the observed 2024-to-2025 rotation rates. Not a bird count.</span>';
 }
 function refreshSitePopups(){
   if(!scoreData) return;
@@ -336,8 +348,22 @@ function refreshSitePopups(){
     l.setPopupContent(wmaPopup(p) + scoreHtml('wma', p.OBJECTID));
   });
 }
+let scoreMin = 0;
+const scoreMarkers = [];
+function applyScoreFilter(){
+  scoreMarkers.forEach(function(item){
+    const show = item.score >= scoreMin;
+    const has = scoreLayer.hasLayer(item.marker);
+    if(show && !has) scoreLayer.addLayer(item.marker);
+    else if(!show && has){
+      if(item.marker.isPopupOpen && item.marker.isPopupOpen()) map.closePopup(item.marker.getPopup());
+      scoreLayer.removeLayer(item.marker);
+    }
+  });
+}
 function addScoreMarkers(){
   scoreLayer.clearLayers();
+  scoreMarkers.length = 0;
   if(!scoreData) return;
   function add(kind, layer, idKey){
     layer.eachLayer(function(l){
@@ -350,14 +376,73 @@ function addScoreMarkers(){
       });
       const title = kind==='wia' ? (p.map_title||p.map_label_||'WIA Site') : (p.name||'WMA');
       m.bindPopup('<b>'+esc(title)+'</b>'+scoreHtml(kind, p[idKey]));
+      scoreMarkers.push({marker:m, score:Number(sc.score)});
       m.addTo(scoreLayer);
     });
   }
   if(loadState.wia==='ok') add('wia', layers.wia, 'objectid');
   if(loadState.wma==='ok') add('wma', layers.wma, 'OBJECTID');
+  applyScoreFilter();
 }
+
+const scoreSlider = L.control({position:'bottomleft'});
+scoreSlider.onAdd = function(){
+  const div = L.DomUtil.create('div','score-slider');
+  div.innerHTML = '<label for="score-min-slider">Hide score sites below: <span id="score-min-value">'+scoreMin+'</span></label>'+
+    '<input type="range" id="score-min-slider" min="0" max="100" step="1" value="'+scoreMin+'" aria-label="Hide score sites below this score">'+
+    '<div class="ends"><span>0 (show all)</span><span>100</span></div>';
+  L.DomEvent.disableClickPropagation(div);
+  L.DomEvent.disableScrollPropagation(div);
+  L.DomEvent.on(div, 'dblclick', L.DomEvent.stopPropagation);
+  const input = div.querySelector('input');
+  const out = div.querySelector('#score-min-value');
+  input.addEventListener('input', function(){
+    scoreMin = Number(input.value) || 0;
+    out.textContent = String(scoreMin);
+    applyScoreFilter();
+  });
+  ['pointerdown','mousedown','touchstart'].forEach(function(ev){
+    input.addEventListener(ev, function(){ map.dragging.disable(); });
+  });
+  ['pointerup','pointercancel','mouseup','touchend','touchcancel','change'].forEach(function(ev){
+    input.addEventListener(ev, function(){ map.dragging.enable(); });
+  });
+  return div;
+};
+function placeScoreSlider(){
+  const c = scoreSlider.getContainer();
+  if(!c) return;
+  if(window.innerWidth <= 520){
+    const left = document.querySelector('.leaflet-top.leaflet-left');
+    const search = left && left.querySelector('.hunt-search');
+    if(left){
+      if(search){ if(search.nextSibling !== c) left.insertBefore(c, search.nextSibling); }
+      else if(c.parentNode !== left) left.appendChild(c);
+    }
+    c.style.marginBottom = '';
+  }
+  if(window.innerWidth > 520 && c.parentNode && !c.parentNode.classList.contains('leaflet-bottom')){
+    const bl = document.querySelector('.leaflet-bottom.leaflet-left');
+    if(bl) bl.appendChild(c);
+  }
+  if(window.innerWidth > 520){
+    const info = document.getElementById('info');
+    c.style.marginBottom = ((info ? info.offsetHeight : 30) + 20) + 'px';
+  }
+}
+function syncScoreSlider(){
+  if(map.hasLayer(scoreLayer)){ scoreSlider.addTo(map); placeScoreSlider(); }
+  else map.removeControl(scoreSlider);
+}
+map.on('overlayadd overlayremove', syncScoreSlider);
+window.addEventListener('resize', placeScoreSlider);
+if(window.ResizeObserver) new ResizeObserver(placeScoreSlider).observe(document.getElementById('info'));
+// Popups draw under the map controls, so hide the slider while a popup is open instead of covering it.
+map.on('popupopen', function(){ const c = scoreSlider.getContainer(); if(c) c.style.visibility = 'hidden'; });
+map.on('popupclose', function(){ const c = scoreSlider.getContainer(); if(c) c.style.visibility = ''; });
 function syncExtraLegends(){
   if(map.hasLayer(scoreLayer)) scoreLegend.addTo(map); else map.removeControl(scoreLegend);
+  syncScoreSlider();
   layoutPhoneLegends();
 }
 map.on('overlayadd overlayremove', syncExtraLegends);
@@ -388,6 +473,7 @@ fetch('pheasant-scores.json').then(function(r){
   scoreData = data;
   refreshSitePopups();
   addScoreMarkers();
+  syncScoreSlider();
 }).catch(function(err){ console.error(err); });
 
 L.control.layers(null, overlays, {position:'topleft', collapsed:false}).addTo(map);
