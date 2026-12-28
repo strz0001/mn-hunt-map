@@ -17,6 +17,9 @@
   .trail{stroke:#8e44ad;stroke-width:3;stroke-dasharray:6 4}
   .road{stroke:#555;stroke-width:1.5}
   .road-label{color:#222;font-weight:bold;white-space:nowrap;background:transparent;border:none;width:auto!important;height:auto!important;text-shadow:1px 1px 0 #fff,-1px -1px 0 #fff,1px -1px 0 #fff,-1px 1px 0 #fff}
+  .prospect-legend{background:rgba(255,255,255,.94);border-radius:8px;box-shadow:0 1px 5px rgba(0,0,0,.35);padding:6px 8px;font:12px/1.35 sans-serif}
+  .prospect-legend b{display:block;margin-bottom:3px}
+  .prospect-legend i{display:inline-block;width:12px;height:12px;margin-right:6px;border:1px solid rgba(0,0,0,.25);vertical-align:-1px}
 </style>
 </head>
 <body>
@@ -63,14 +66,36 @@ layers.trail = L.geoJSON(null,{
   }
 });
 overlays['WIA Access Trails'] = layers.trail;
+function flagged(v){ return v===1 || v==='1'; }
+const WMA_GAME = [
+  ['deer','Deer'],
+  ['small_game','Small game'],
+  ['pheasants','Pheasants'],
+  ['waterfowl','Waterfowl'],
+  ['turkey','Turkey'],
+  ['doves','Doves'],
+  ['forest_upland_birds','Forest upland birds'],
+  ['sharptail_grouse','Sharp-tailed grouse'],
+  ['bear','Bear'],
+  ['moose','Moose'],
+  ['wolves','Wolves']
+];
+function wmaPopup(p){
+  const games = WMA_GAME.filter(function(g){ return flagged(p[g[0]]); }).map(function(g){ return g[1]; });
+  let html = '<b>'+esc(p.name||'WMA')+'</b>'+(p.unit_name?' — '+esc(p.unit_name):'');
+  if(p.nearest_town) html += '<br>Near: '+esc(p.nearest_town);
+  if(p.directions_from_nearest_town) html += '<br>'+esc(p.directions_from_nearest_town);
+  if(p.special_restrictions) html += '<br><i>'+esc(p.special_restrictions)+'</i>';
+  if(p.gis_area_acres!=null && p.gis_area_acres!=='') html += '<br>Acres: '+esc(Math.round(Number(p.gis_area_acres)));
+  if(games.length) html += '<br>Game: '+esc(games.join(', '));
+  if(p.comments) html += '<br>'+esc(p.comments);
+  if(p.special_rec_opportunities) html += '<br>'+esc(p.special_rec_opportunities);
+  return html;
+}
 layers.wma = L.geoJSON(null,{
   style:{className:'wma'},
   onEachFeature:function(f,l){
-    const p=f.properties;
-    l.bindPopup('<b>'+(p.name||'WMA')+'</b>'+(p.unit_name?' — '+p.unit_name:'')+
-      (p.nearest_town?'<br>Near: '+p.nearest_town:'')+
-      (p.directions_from_nearest_town?'<br>'+p.directions_from_nearest_town:'')+
-      (p.special_restrictions?'<br><i>'+p.special_restrictions+'</i>':''));
+    l.bindPopup(wmaPopup(f.properties||{}));
   }
 });
 overlays['Wildlife Management Areas'] = layers.wma;
@@ -147,6 +172,47 @@ async function fetchDualRoads(){
   });
   return {type:'FeatureCollection', features:features};
 }
+
+map.createPane('prospects');
+map.getPane('prospects').style.zIndex = 350;
+const PROSPECT_COLORS = {1:'#fff200', 2:'#f6c56b', 3:'#f08a1a', 4:'#8d5524'};
+const prospectsLayer = L.geoJSON(null, {
+  pane:'prospects',
+  style:function(f){
+    const code = f.properties && f.properties.code;
+    return {color: PROSPECT_COLORS[code] || '#999', weight:0.4, fillColor: PROSPECT_COLORS[code] || '#999', fillOpacity:0.5, opacity:0.35};
+  },
+  onEachFeature:function(f,l){
+    const p=f.properties||{};
+    l.bindPopup('<b>2026 Pheasant Prospects</b><br>'+esc(p.class||'')+(p.density?'<br>'+esc(p.density):''));
+  }
+});
+overlays['2026 Pheasant Prospects'] = prospectsLayer;
+const prospectLegend = L.control({position:'bottomright'});
+prospectLegend.onAdd = function(){
+  const div = L.DomUtil.create('div','prospect-legend');
+  div.innerHTML = '<b>2026 Pheasant Prospects</b>'+
+    '<div><i style="background:#8d5524"></i>Good (&gt;49 birds/sq mi)</div>'+
+    '<div><i style="background:#f08a1a"></i>Fair (25–49)</div>'+
+    '<div><i style="background:#f6c56b"></i>Poor (10–24)</div>'+
+    '<div><i style="background:#fff200"></i>Very Poor (&lt;10)</div>'+
+    '<div style="margin-top:3px;color:#444">DNR August 2026 roadside survey</div>';
+  L.DomEvent.disableClickPropagation(div);
+  return div;
+};
+function syncProspectLegend(){
+  if(map.hasLayer(prospectsLayer)) prospectLegend.addTo(map);
+  else map.removeControl(prospectLegend);
+}
+map.on('overlayadd overlayremove', syncProspectLegend);
+fetch('prospects.geojson').then(function(r){
+  if(!r.ok) throw new Error('prospects → '+r.status);
+  return r.json();
+}).then(function(gj){
+  prospectsLayer.addData(gj);
+  prospectsLayer.addTo(map);
+  syncProspectLegend();
+}).catch(function(err){ console.error(err); });
 L.control.layers(null, overlays, {position:'topleft', collapsed:false}).addTo(map);
 map.locate({setView:true, maxZoom:13, enableHighAccuracy:true});
 map.on('locationfound', function(e){
