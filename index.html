@@ -39,6 +39,17 @@
   .tag-wma{background:#d35400}
   .tag-road{background:#555}
   .tag-lake{background:#1f6aa5}
+
+  .crop-legend,.score-legend{background:rgba(255,255,255,.94);border-radius:8px;box-shadow:0 1px 5px rgba(0,0,0,.35);padding:6px 8px;font:12px/1.35 sans-serif;max-width:min(230px,62vw)}
+  .crop-legend b,.score-legend b{display:block;margin-bottom:3px}
+  .crop-legend i,.score-legend i{display:inline-block;width:12px;height:12px;margin-right:6px;border:1px solid rgba(0,0,0,.25);vertical-align:-1px}
+  .crop-legend .note,.score-legend .note{margin-top:4px;color:#333}
+  .leaflet-bottom.leaflet-left .crop-legend, .leaflet-bottom.leaflet-left .score-legend{margin-bottom:0}
+  .leaflet-popup-content{max-width:240px}
+  .leaflet-popup-pane{z-index:1200 !important}
+  @media (max-width:520px){
+    .leaflet-top.leaflet-left .leaflet-control-layers{max-height:32vh;overflow:auto;-webkit-overflow-scrolling:touch}
+  }
 </style>
 </head>
 <body>
@@ -193,7 +204,7 @@ async function fetchDualRoads(){
 }
 
 map.createPane('lakes');
-map.getPane('lakes').style.zIndex = 360;
+map.getPane('lakes').style.zIndex = 380;
 layers.lake = L.geoJSON(null,{
   pane:'lakes',
   style:{className:'lake'},
@@ -264,6 +275,109 @@ fetch('prospects.geojson').then(function(r){
   prospectsLayer.addTo(map);
   syncProspectLegend();
 }).catch(function(err){ console.error(err); });
+
+map.createPane('crops');
+map.getPane('crops').style.zIndex = 365;
+map.getPane('crops').style.pointerEvents = 'none';
+const CROP_BOUNDS = [[44.01794736763512, -95.59080736149922],[45.3605346747171, -93.21170916303707]];
+const cropLayer = L.imageOverlay('crops-2025.png', CROP_BOUNDS, {pane:'crops', opacity:0.62, interactive:false, alt:'2025 planted crops'});
+overlays['2025 Crops (planted)'] = cropLayer;
+const cropLegend = L.control({position:'bottomright'});
+cropLegend.onAdd = function(){
+  const div = L.DomUtil.create('div','crop-legend');
+  div.innerHTML = '<b>2025 planted crops</b>'+
+    '<div><i style="background:#ffd300"></i>Corn</div>'+
+    '<div><i style="background:#c47a2c"></i>Small grains (wheat, oats, sorghum)</div>'+
+    '<div><i style="background:#2e8b3e"></i>Soybeans</div>'+
+    '<div><i style="background:#bee078"></i>Grassland, pasture, hay</div>'+
+    '<div><i style="background:#266ebe"></i>Wetlands</div>'+
+    '<div><i style="background:#ded6c4"></i>Muted: water, towns, forest, other</div>'+
+    '<div class="note">USDA NASS 2025 Cropland Data Layer. This is the 2025 growing season, not a live 2026 planting. It does not show whether a field was harvested, tilled, or left standing.</div>';
+  L.DomEvent.disableClickPropagation(div);
+  return div;
+};
+cropLayer.on('error', function(){ console.error('crop overlay failed to load'); });
+
+map.createPane('scores');
+map.getPane('scores').style.zIndex = 450;
+const scoreLayer = L.layerGroup();
+overlays['Pheasant habitat & food score'] = scoreLayer;
+const SCORE_COLORS = {Higher:'#b2182b', Middle:'#ef8a62', Lower:'#fddbc7'};
+const scoreLegend = L.control({position:'bottomright'});
+scoreLegend.onAdd = function(){
+  const div = L.DomUtil.create('div','score-legend');
+  div.innerHTML = '<b>Habitat &amp; food score</b>'+
+    '<div><i style="background:#b2182b;border-radius:50%"></i>Higher (60–100)</div>'+
+    '<div><i style="background:#ef8a62;border-radius:50%"></i>Middle (40–59)</div>'+
+    '<div><i style="background:#fddbc7;border-radius:50%"></i>Lower (0–39)</div>'+
+    '<div class="note">Scores WIA sites and WMAs by crops and cover within 1 mile, from the 2025 crop map, plus the 2026 pheasant prospects. Higher means more nearby corn or small grains together with grassland or wetland. Soybeans count as weaker food. This is not a bird count or measured productivity.</div>';
+  L.DomEvent.disableClickPropagation(div);
+  return div;
+};
+
+let scoreData = null;
+function scoreFor(kind, id){
+  if(!scoreData || id==null) return null;
+  return scoreData[kind][String(id)] || null;
+}
+function scoreHtml(kind, id){
+  const sc = scoreFor(kind, id);
+  if(!sc) return '';
+  return '<br><b>Habitat &amp; food score: '+esc(sc.score)+' ('+esc(sc.band)+')</b>'+
+    '<br>Within 1 mile: corn '+esc(sc.corn)+'%, small grains '+esc(sc.small)+'%, soybeans '+esc(sc.soy)+'%, grass/hay '+esc(sc.grass)+'%, wetland '+esc(sc.wet)+'%'+ 
+    '<br><span style="color:#444">Not a bird count.</span>';
+}
+function refreshSitePopups(){
+  if(!scoreData) return;
+  layers.wia.eachLayer(function(l){
+    const p = (l.feature && l.feature.properties) || {};
+    const base = '<b>'+(p.map_title||p.map_label_||'WIA Site')+'</b><br>County: '+(p.cty_name||'')+
+      '<br>Acres: '+(p.acres?Math.round(p.acres):'?')+
+      (p.uses?'<br>Uses: '+p.uses:'')+
+      (p.usernotes?'<br>'+p.usernotes:'');
+    l.setPopupContent(base + scoreHtml('wia', p.objectid));
+  });
+  layers.wma.eachLayer(function(l){
+    const p = (l.feature && l.feature.properties) || {};
+    l.setPopupContent(wmaPopup(p) + scoreHtml('wma', p.OBJECTID));
+  });
+}
+function addScoreMarkers(){
+  scoreLayer.clearLayers();
+  if(!scoreData) return;
+  function add(kind, layer, idKey){
+    layer.eachLayer(function(l){
+      const p = (l.feature && l.feature.properties) || {};
+      const sc = scoreFor(kind, p[idKey]);
+      if(!sc) return;
+      const color = SCORE_COLORS[sc.band] || '#999';
+      const m = L.circleMarker([sc.lat, sc.lon], {
+        pane:'scores', radius:7, color:'#333', weight:1, fillColor:color, fillOpacity:0.92
+      });
+      const title = kind==='wia' ? (p.map_title||p.map_label_||'WIA Site') : (p.name||'WMA');
+      m.bindPopup('<b>'+esc(title)+'</b>'+scoreHtml(kind, p[idKey]));
+      m.addTo(scoreLayer);
+    });
+  }
+  if(loadState.wia==='ok') add('wia', layers.wia, 'objectid');
+  if(loadState.wma==='ok') add('wma', layers.wma, 'OBJECTID');
+}
+function syncExtraLegends(){
+  if(map.hasLayer(cropLayer)) cropLegend.addTo(map); else map.removeControl(cropLegend);
+  if(map.hasLayer(scoreLayer)) scoreLegend.addTo(map); else map.removeControl(scoreLegend);
+}
+map.on('overlayadd overlayremove', syncExtraLegends);
+
+fetch('pheasant-scores.json').then(function(r){
+  if(!r.ok) throw new Error('scores → '+r.status);
+  return r.json();
+}).then(function(data){
+  if(!data || !data.wia || !data.wma) throw new Error('scores → unexpected response');
+  scoreData = data;
+  refreshSitePopups();
+  addScoreMarkers();
+}).catch(function(err){ console.error(err); });
+
 L.control.layers(null, overlays, {position:'topleft', collapsed:false}).addTo(map);
 
 const SearchControl = L.Control.extend({
@@ -497,6 +611,7 @@ function loadSiteLayer(key, promise, layer, addToMap){
     loadState[key] = 'ok';
     updateStatus();
     refreshSearch();
+    if(key==='wia' || key==='wma'){ refreshSitePopups(); addScoreMarkers(); }
   }).catch(function(err){
     console.error(err);
     loadState[key] = 'error';
