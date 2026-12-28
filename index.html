@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>MN WIA / WMA Hunt Map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+  html,body,#map{height:100%;margin:0;padding:0}
+  .leaflet-control-layers{background:#fff;border-radius:8px;box-shadow:0 1px 5px rgba(0,0,0,.4);font:13px/1.4 sans-serif}
+  .leaflet-control-layers label{display:block;margin:3px 0}
+  .recenter{background:#fff;border:none;border-radius:8px;box-shadow:0 1px 5px rgba(0,0,0,.4);width:34px;height:34px;font-size:20px;cursor:pointer;line-height:34px;text-align:center}
+  .recenter:active{background:#eee}
+  .info{position:absolute;bottom:10px;left:10px;z-index:1000;background:rgba(255,255,255,.92);border-radius:8px;padding:6px 10px;font:12px/1.4 sans-serif;max-width:70vw;box-shadow:0 1px 5px rgba(0,0,0,.3)}
+  .wia{fill:#2ecc71;fill-opacity:.25;stroke:#1e8449;stroke-width:2}
+  .wma{fill:#e67e22;fill-opacity:.18;stroke:#d35400;stroke-width:1.5}
+  .trail{stroke:#8e44ad;stroke-width:3;stroke-dasharray:6 4}
+  .road{stroke:#555;stroke-width:1.5}
+  .road-label{color:#222;font-weight:bold;white-space:nowrap;background:transparent;border:none;width:auto!important;height:auto!important;text-shadow:1px 1px 0 #fff,-1px -1px 0 #fff,1px -1px 0 #fff,-1px 1px 0 #fff}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="info" id="info">Loading layers…</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const BB = {xmin:300000,ymin:4880000,xmax:480000,ymax:5020000};
+const qs = p => Object.entries(p).map(([k,v])=>k+'='+encodeURIComponent(v)).join('&');
+async function fetchGeo(base, layer){
+  const url = base + '/' + layer + '/query?' + qs({
+    where:'1=1',
+    geometry: BB.xmin+','+BB.ymin+','+BB.xmax+','+BB.ymax,
+    geometryType:'esriGeometryEnvelope', inSR:26915, spatialRel:'esriSpatialRelIntersects',
+    outSR:4326, f:'geojson', outFields:'*', returnGeometry:true
+  });
+  const r = await fetch(url);
+  if(!r.ok) throw new Error(base+' layer '+layer+' → '+r.status);
+  return r.json();
+}
+const map = L.map('map',{zoomControl:false});
+L.control.zoom({position:'topright'}).addTo(map);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+  attribution:'&copy; OpenStreetMap', maxZoom:19
+}).addTo(map);
+const layers = {};
+const overlays = {};
+layers.wia = L.geoJSON(null,{
+  style:{className:'wia'},
+  onEachFeature:function(f,l){
+    const p=f.properties;
+    l.bindPopup('<b>'+(p.map_title||p.map_label_||'WIA Site')+'</b><br>County: '+(p.cty_name||'')+
+      '<br>Acres: '+(p.acres?Math.round(p.acres):'?')+
+      (p.uses?'<br>Uses: '+p.uses:'')+
+      (p.usernotes?'<br>'+p.usernotes:''));
+  }
+});
+overlays['Walk-In Access Sites'] = layers.wia;
+layers.trail = L.geoJSON(null,{
+  style:{className:'trail'},
+  onEachFeature:function(f,l){
+    const p=f.properties;
+    l.bindPopup((p.traildescr||'Access trail')+'<br>Type: '+(p.type||''));
+  }
+});
+overlays['WIA Access Trails'] = layers.trail;
+layers.wma = L.geoJSON(null,{
+  style:{className:'wma'},
+  onEachFeature:function(f,l){
+    const p=f.properties;
+    l.bindPopup('<b>'+(p.name||'WMA')+'</b>'+(p.unit_name?' — '+p.unit_name:'')+
+      (p.nearest_town?'<br>Near: '+p.nearest_town:'')+
+      (p.directions_from_nearest_town?'<br>'+p.directions_from_nearest_town:'')+
+      (p.special_restrictions?'<br><i>'+p.special_restrictions+'</i>':''));
+  }
+});
+overlays['Wildlife Management Areas'] = layers.wma;
+const roadLabels = L.layerGroup();
+const dualRoads = [];
+layers.road = L.geoJSON(null,{
+  style:{className:'road'},
+  onEachFeature:function(f,l){
+    const label = f.properties.label;
+    if(label) l.bindPopup(label);
+  }
+});
+layers.roadGroup = L.layerGroup([layers.road, roadLabels]);
+overlays['County Roads (dual names)'] = layers.roadGroup;
+
+function esc(s){
+  return String(s).replace(/[&<>"']/g, function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+function dualLabel(tags){
+  const name = (tags.name||'').trim();
+  const alts = [];
+  ['alt_name','name_1','official_name','ref'].forEach(function(k){
+    String(tags[k]||'').split(';').map(function(x){return x.trim();}).forEach(function(v){
+      if(v && v!==name && alts.indexOf(v)<0) alts.push(v);
+    });
+  });
+  if(!name || !alts.length) return '';
+  const blob = [name].concat(alts).join(' ');
+  if(!/county|\bCR\b|\bCSAH\b/i.test(blob)) return '';
+  return [name].concat(alts).join(' / ');
+}
+function refreshRoadLabels(){
+  roadLabels.clearLayers();
+  if(!map.hasLayer(layers.roadGroup) || map.getZoom() < 11) return;
+  const view = map.getBounds().pad(0.05);
+  const seen = {};
+  const placed = [];
+  dualRoads.forEach(function(item){
+    if(!view.contains(item.center) || seen[item.label]) return;
+    const pt = map.latLngToContainerPoint(item.center);
+    const w = Math.min(280, 7 * item.label.length);
+    const box = {l:pt.x, t:pt.y-8, r:pt.x+w, b:pt.y+12};
+    const hit = placed.some(function(o){ return !(box.r < o.l || box.l > o.r || box.b < o.t || box.t > o.b); });
+    if(hit) return;
+    seen[item.label] = true;
+    placed.push(box);
+    L.marker(item.center,{
+      icon:L.divIcon({className:'road-label', html:esc(item.label), iconSize:null}),
+      interactive:false
+    }).addTo(roadLabels);
+  });
+}
+map.on('zoomend moveend overlayadd overlayremove', refreshRoadLabels);
+
+async function fetchDualRoads(){
+  const query = '[out:json][timeout:60];(way["highway"]["name"]["alt_name"](44.05,-96.05,45.33,-94.20);way["highway"]["name"]["name_1"](44.05,-96.05,45.33,-94.20););out tags geom;';
+  const r = await fetch('https://overpass-api.de/api/interpreter', {
+    method:'POST',
+    headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},
+    body:'data='+encodeURIComponent(query)
+  });
+  if(!r.ok) throw new Error('road names → '+r.status);
+  const data = await r.json();
+  const features = [];
+  (data.elements||[]).forEach(function(el){
+    const label = dualLabel(el.tags||{});
+    if(!label || !el.geometry || el.geometry.length<2) return;
+    const coords = el.geometry.map(function(p){ return [p.lon, p.lat]; });
+    const mid = el.geometry[Math.floor(el.geometry.length/2)];
+    features.push({type:'Feature', properties:{label:label}, geometry:{type:'LineString', coordinates:coords}});
+    dualRoads.push({label:label, center:[mid.lat, mid.lon]});
+  });
+  return {type:'FeatureCollection', features:features};
+}
+L.control.layers(null, overlays, {position:'topleft', collapsed:false}).addTo(map);
+map.locate({setView:true, maxZoom:13, enableHighAccuracy:true});
+map.on('locationfound', function(e){
+  L.circleMarker(e.latlng,{radius:8,color:'#1a73e8',fillColor:'#1a73e8',fillOpacity:.9,weight:2}).addTo(map)
+    .bindPopup('You are here').openPopup();
+  document.getElementById('info').textContent='GPS locked. Toggle layers above.';
+});
+map.on('locationerror', function(){
+  document.getElementById('info').textContent='GPS unavailable — drag map manually. Layers still load.';
+  map.setView([44.7,-95.1],10);
+});
+const Recenter = L.Control.extend({
+  onAdd:function(){
+    const b=L.DomUtil.create('button','recenter');
+    b.title='Re-center on GPS'; b.innerHTML='◎';
+    L.DomEvent.on(b,'click',function(){map.locate({setView:true,maxZoom:13,enableHighAccuracy:true});});
+    return b;
+  }
+});
+map.addControl(new Recenter({position:'topright'}));
+Promise.all([
+  fetchGeo('https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/bdry_dnr_walk_in_access_sites/FeatureServer',0),
+  fetchGeo('https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/struc_dnr_walk_in_access_trails/FeatureServer',0),
+  fetchGeo('https://arcgis.metc.state.mn.us/arcgis/rest/services/LPH/Parks_GDRS/MapServer',2),
+  fetchDualRoads()
+]).then(function(res){
+  layers.wia.addData(res[0]); layers.trail.addData(res[1]); layers.wma.addData(res[2]); layers.road.addData(res[3]);
+  layers.wia.addTo(map); layers.wma.addTo(map); layers.roadGroup.addTo(map);
+  refreshRoadLabels();
+  const counts=[res[0].features.length,res[1].features.length,res[2].features.length,res[3].features.length];
+  document.getElementById('info').textContent='Loaded: '+counts[0]+' WIA sites, '+counts[1]+' trails, '+counts[2]+' WMAs, '+counts[3]+' dual-named roads. Green=WIA, orange=WMA, purple dashed=access trails. Road names show when zoomed in.';
+}).catch(function(err){
+  document.getElementById('info').textContent='Layer load error: '+err.message+'. Check cell signal or retry.';
+  console.error(err);
+});
+</script>
+</body>
+</html>
