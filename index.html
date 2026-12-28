@@ -40,15 +40,28 @@
   .tag-road{background:#555}
   .tag-lake{background:#1f6aa5}
 
-  .crop-legend,.score-legend{background:rgba(255,255,255,.94);border-radius:8px;box-shadow:0 1px 5px rgba(0,0,0,.35);padding:6px 8px;font:12px/1.35 sans-serif;max-width:min(230px,62vw)}
-  .crop-legend b,.score-legend b{display:block;margin-bottom:3px}
-  .crop-legend i,.score-legend i{display:inline-block;width:12px;height:12px;margin-right:6px;border:1px solid rgba(0,0,0,.25);vertical-align:-1px}
-  .crop-legend .note,.score-legend .note{margin-top:4px;color:#333}
-  .leaflet-bottom.leaflet-left .crop-legend, .leaflet-bottom.leaflet-left .score-legend{margin-bottom:0}
+  .score-legend{background:rgba(255,255,255,.94);border-radius:8px;box-shadow:0 1px 5px rgba(0,0,0,.35);padding:6px 8px;font:12px/1.35 sans-serif;max-width:min(230px,62vw)}
+  .score-legend b{display:block;margin-bottom:3px}
+  .score-legend i{display:inline-block;width:12px;height:12px;margin-right:6px;border:1px solid rgba(0,0,0,.25);vertical-align:-1px}
+  .score-legend .note{margin-top:4px;color:#333}
+  .score-legend .note-short,.prospect-legend .note-short{display:none}
   .leaflet-popup-content{max-width:240px}
   .leaflet-popup-pane{z-index:1200 !important}
   @media (max-width:520px){
     .leaflet-top.leaflet-left .leaflet-control-layers{max-height:32vh;overflow:auto;-webkit-overflow-scrolling:touch}
+    .leaflet-bottom.leaflet-right{display:flex;flex-direction:row;align-items:flex-end;justify-content:flex-end;left:0;pointer-events:none}
+    .leaflet-bottom.leaflet-right .leaflet-control{pointer-events:auto}
+    .leaflet-bottom.leaflet-right .prospect-legend,.leaflet-bottom.leaflet-right .score-legend{
+      float:none;margin:0 6px 6px 0;padding:3px 6px;font-size:10.5px;line-height:1.25;max-width:calc(50vw - 12px);flex:0 1 auto
+    }
+    .prospect-legend b,.score-legend b{margin-bottom:1px}
+    .prospect-legend i,.score-legend i{width:9px;height:9px;margin-right:4px}
+    .score-legend .note{margin-top:2px}
+    .score-legend .note-full,.prospect-legend .note-full{display:none}
+    .score-legend .note-short,.prospect-legend .note-short{display:block}
+    /* Keep the attribution out of the legend row so both legends get room; script pins it to the bottom-right corner. */
+    .leaflet-bottom.leaflet-right .leaflet-control-attribution{position:fixed;right:0;bottom:0;margin:0;max-width:40vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .leaflet-bottom.leaflet-right .prospect-legend{max-width:calc(50vw - 12px)}
   }
 </style>
 </head>
@@ -216,7 +229,7 @@ layers.lake = L.geoJSON(null,{
     l.bindPopup(html);
   }
 });
-overlays['Named Lakes'] = layers.lake;
+// Named Lakes is not a map layer or toggle; its data is kept only so lake search can zoom to a lake.
 function fetchLakes(){
   const url = 'https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/water_dnr_hydrography/FeatureServer/1/query?' + qs({
     where:"wb_class IN ('Lake or Pond','Reservoir','Mine Pit Lake') AND pw_basin_name IS NOT NULL AND pw_basin_name <> '' AND pw_basin_name <> 'Unnamed' AND (sub_flag IS NULL OR sub_flag <> 'Y')",
@@ -258,7 +271,8 @@ prospectLegend.onAdd = function(){
     '<div><i style="background:#f08a1a"></i>Fair (25–49)</div>'+
     '<div><i style="background:#f6c56b"></i>Poor (10–24)</div>'+
     '<div><i style="background:#fff200"></i>Very Poor (&lt;10)</div>'+
-    '<div style="margin-top:3px;color:#444">DNR August 2026 roadside survey</div>';
+    '<div class="note-full" style="margin-top:3px;color:#444">DNR August 2026 roadside survey</div>'+
+    '<div class="note-short" style="margin-top:2px;color:#444">DNR Aug 2026 survey</div>';
   L.DomEvent.disableClickPropagation(div);
   return div;
 };
@@ -276,41 +290,21 @@ fetch('prospects.geojson').then(function(r){
   syncProspectLegend();
 }).catch(function(err){ console.error(err); });
 
-map.createPane('crops');
-map.getPane('crops').style.zIndex = 365;
-map.getPane('crops').style.pointerEvents = 'none';
-const CROP_BOUNDS = [[44.01794736763512, -95.59080736149922],[45.3605346747171, -93.21170916303707]];
-const cropLayer = L.imageOverlay('crops-2025.png', CROP_BOUNDS, {pane:'crops', opacity:0.62, interactive:false, alt:'2025 planted crops'});
-overlays['2025 Crops (planted)'] = cropLayer;
-const cropLegend = L.control({position:'bottomright'});
-cropLegend.onAdd = function(){
-  const div = L.DomUtil.create('div','crop-legend');
-  div.innerHTML = '<b>2025 planted crops</b>'+
-    '<div><i style="background:#ffd300"></i>Corn</div>'+
-    '<div><i style="background:#c47a2c"></i>Small grains (wheat, oats, sorghum)</div>'+
-    '<div><i style="background:#2e8b3e"></i>Soybeans</div>'+
-    '<div><i style="background:#bee078"></i>Grassland, pasture, hay</div>'+
-    '<div><i style="background:#266ebe"></i>Wetlands</div>'+
-    '<div><i style="background:#ded6c4"></i>Muted: water, towns, forest, other</div>'+
-    '<div class="note">USDA NASS 2025 Cropland Data Layer. This is the 2025 growing season, not a live 2026 planting. It does not show whether a field was harvested, tilled, or left standing.</div>';
-  L.DomEvent.disableClickPropagation(div);
-  return div;
-};
-cropLayer.on('error', function(){ console.error('crop overlay failed to load'); });
-
 map.createPane('scores');
 map.getPane('scores').style.zIndex = 450;
 const scoreLayer = L.layerGroup();
 overlays['Pheasant habitat & food score'] = scoreLayer;
-const SCORE_COLORS = {Higher:'#b2182b', Middle:'#ef8a62', Lower:'#fddbc7'};
+const SCORE_COLORS = {Prime:'#67001f', Higher:'#b2182b', Middle:'#ef8a62', Lower:'#fddbc7'};
 const scoreLegend = L.control({position:'bottomright'});
 scoreLegend.onAdd = function(){
   const div = L.DomUtil.create('div','score-legend');
   div.innerHTML = '<b>Habitat &amp; food score</b>'+
-    '<div><i style="background:#b2182b;border-radius:50%"></i>Higher (60–100)</div>'+
+    '<div><i style="background:#67001f;border-radius:50%"></i>Prime (70–100)</div>'+
+    '<div><i style="background:#b2182b;border-radius:50%"></i>Higher (60–69)</div>'+
     '<div><i style="background:#ef8a62;border-radius:50%"></i>Middle (40–59)</div>'+
     '<div><i style="background:#fddbc7;border-radius:50%"></i>Lower (0–39)</div>'+
-    '<div class="note">Scores WIA sites and WMAs by crops and cover within 1 mile, from the 2025 crop map, plus the 2026 pheasant prospects. Higher means more nearby corn or small grains together with grassland or wetland. Soybeans count as weaker food. This is not a bird count or measured productivity.</div>';
+    '<div class="note note-full">Scores WIA sites and WMAs by crops and cover within 1 mile, from the 2025 crop map, plus the 2026 pheasant prospects. Higher means more nearby corn or small grains together with grassland or wetland. Soybeans count as weaker food. This is not a bird count or measured productivity.</div>'+
+    '<div class="note note-short">Nearby 2025 crops and cover, plus 2026 prospects. Not a bird count.</div>';
   L.DomEvent.disableClickPropagation(div);
   return div;
 };
@@ -363,10 +357,28 @@ function addScoreMarkers(){
   if(loadState.wma==='ok') add('wma', layers.wma, 'OBJECTID');
 }
 function syncExtraLegends(){
-  if(map.hasLayer(cropLayer)) cropLegend.addTo(map); else map.removeControl(cropLegend);
   if(map.hasLayer(scoreLayer)) scoreLegend.addTo(map); else map.removeControl(scoreLegend);
+  layoutPhoneLegends();
 }
 map.on('overlayadd overlayremove', syncExtraLegends);
+// On phones the legends sit in a row above the status box, and below the search box and layer control.
+function layoutPhoneLegends(){
+  const corner = document.querySelector('.leaflet-bottom.leaflet-right');
+  if(!corner) return;
+  if(window.innerWidth > 520){ corner.style.bottom = ''; return; }
+  const info = document.getElementById('info');
+  const attr = corner.querySelector('.leaflet-control-attribution');
+  let lift = 0;
+  if(info) lift = Math.max(lift, info.offsetHeight + 10);
+  corner.style.bottom = (lift + 4) + 'px';
+}
+map.on('resize', layoutPhoneLegends);
+window.addEventListener('resize', layoutPhoneLegends);
+if(window.ResizeObserver){
+  const infoObserver = new ResizeObserver(layoutPhoneLegends);
+  infoObserver.observe(document.getElementById('info'));
+}
+layoutPhoneLegends();
 
 fetch('pheasant-scores.json').then(function(r){
   if(!r.ok) throw new Error('scores → '+r.status);
@@ -467,7 +479,7 @@ function collectSearchHits(query){
   if(loadState.lakes === 'ok'){
     layers.lake.eachLayer(function(l){
       const p = (l.feature && l.feature.properties) || {};
-      add(l, layers.lake, 'Lake', p.pw_basin_name || 'Lake', p.cty_name ? p.cty_name + ' County' : '', [p.pw_basin_name]);
+      add(l, null, 'Lake', p.pw_basin_name || 'Lake', p.cty_name ? p.cty_name + ' County' : '', [p.pw_basin_name]);
     });
   }
   hits.sort(function(a,b){
@@ -551,7 +563,8 @@ function refreshSearch(){
   list.hidden = false;
 }
 function chooseSearchHit(hit){
-  if(!map.hasLayer(hit.overlay)) map.addLayer(hit.overlay);
+  // Lake results only zoom; the Named Lakes overlay is not on the map.
+  if(hit.overlay && !map.hasLayer(hit.overlay)) map.addLayer(hit.overlay);
   if(hit.layer.getBounds && hit.layer.getBounds().isValid()){
     map.fitBounds(hit.layer.getBounds(), {padding:[36,36], maxZoom:15});
   } else if(hit.layer.getLatLng){
