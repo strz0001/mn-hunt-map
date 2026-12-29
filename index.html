@@ -74,6 +74,24 @@
     /* Leave room for the slider under open search results on short phones. */
     .hunt-search-results{max-height:min(25vh,200px)}
   }
+
+  /* Dropped-pin tool */
+  .pin-btn{background:#fff;border:none;border-radius:8px;box-shadow:0 1px 5px rgba(0,0,0,.4);height:34px;padding:0 9px 0 7px;font:bold 13px/34px sans-serif;color:#222;cursor:pointer;display:flex;align-items:center;gap:4px}
+  .pin-btn:active{background:#eee}
+  .pin-btn.active{background:#1a56c4;color:#fff}
+  .pin-btn svg{display:block}
+  .leaflet-container.pin-mode,.leaflet-container.pin-mode .leaflet-interactive{cursor:crosshair}
+  .drop-pin{background:transparent;border:none}
+  .drop-pin svg{display:block;filter:drop-shadow(0 2px 2px rgba(0,0,0,.45))}
+  .pin-popup{font:13px/1.4 sans-serif;min-width:200px}
+  .pin-popup b{display:block;margin-bottom:2px}
+  .pin-popup .pin-coords{font:bold 16px/1.3 ui-monospace,Menlo,Consolas,monospace;user-select:all;-webkit-user-select:all;margin:2px 0 8px;white-space:nowrap}
+  .pin-popup .pin-actions{display:flex;flex-wrap:wrap;gap:6px}
+  .pin-popup button,.pin-popup a.pin-gmaps{flex:1 1 auto;min-height:40px;border-radius:8px;border:1px solid #1a56c4;background:#1a56c4;color:#fff;font:bold 14px/1.2 sans-serif;padding:6px 10px;cursor:pointer;text-align:center;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box}
+  .pin-popup a.pin-gmaps{flex-basis:100%;background:#fff;color:#1a56c4}
+  .pin-popup button.pin-remove{background:#fff;color:#a32020;border-color:#c9c9c9}
+  .pin-popup button.pin-copy.copied{background:#1e8449;border-color:#1e8449}
+  .pin-popup .pin-note{margin-top:6px;color:#555;font-size:11.5px}
 </style>
 </head>
 <body>
@@ -667,10 +685,10 @@ map.locate({setView:true, maxZoom:13, enableHighAccuracy:true});
 map.on('locationfound', function(e){
   L.circleMarker(e.latlng,{radius:8,color:'#1a73e8',fillColor:'#1a73e8',fillOpacity:.9,weight:2}).addTo(map)
     .bindPopup('You are here').openPopup();
-  document.getElementById('info').textContent='GPS locked. Toggle layers above.';
+  setStatusText('GPS locked. Toggle layers above.');
 });
 map.on('locationerror', function(){
-  document.getElementById('info').textContent='GPS unavailable — drag map manually. Layers still load.';
+  setStatusText('GPS unavailable — drag map manually. Layers still load.');
   map.setView([44.7,-95.1],10);
 });
 const Recenter = L.Control.extend({
@@ -682,6 +700,176 @@ const Recenter = L.Control.extend({
   }
 });
 map.addControl(new Recenter({position:'topright'}));
+
+// ---- Dropped pin: drop a pin, copy "lat, lng" for Google Maps, or open it there directly. ----
+map.createPane('droppedPin');
+map.getPane('droppedPin').style.zIndex = 640;
+const dropPinIcon = L.divIcon({
+  className:'drop-pin',
+  html:'<svg width="32" height="42" viewBox="0 0 32 42" xmlns="http://www.w3.org/2000/svg"><path d="M16 41C16 41 3 25.5 3 15.5a13 13 0 0 1 26 0C29 25.5 16 41 16 41z" fill="#1a56c4" stroke="#fff" stroke-width="2.5"/><circle cx="16" cy="15.5" r="5" fill="#fff"/></svg>',
+  iconSize:[32,42], iconAnchor:[16,41], popupAnchor:[0,-38]
+});
+let droppedPin = null;
+let pinMode = false;
+let pinBtn = null;
+let lastStatusText = document.getElementById('info').textContent;
+function setStatusText(text){
+  lastStatusText = text;
+  if(!pinMode) document.getElementById('info').textContent = text;
+}
+function pinCoordText(ll){
+  return ll.lat.toFixed(5) + ', ' + ll.lng.toFixed(5);
+}
+function pinPopupHtml(ll){
+  const c = pinCoordText(ll);
+  return '<div class="pin-popup"><b>Dropped pin</b>'+
+    '<div class="pin-coords" id="pin-coords">'+c+'</div>'+
+    '<div class="pin-actions">'+
+      '<button type="button" class="pin-copy" id="pin-copy">Copy location</button>'+
+      '<button type="button" class="pin-remove" id="pin-remove">Remove pin</button>'+
+      '<a class="pin-gmaps" id="pin-gmaps" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&amp;query='+c.replace(/ /g,'')+'">Open in Google Maps</a>'+
+    '</div>'+
+    '<div class="pin-note">Drag the pin to move it. Coordinates paste straight into Google Maps.</div>'+
+  '</div>';
+}
+function refreshPinPopup(){
+  if(!droppedPin) return;
+  const ll = droppedPin.getLatLng();
+  const popup = droppedPin.getPopup();
+  const el = popup && popup.isOpen() ? popup.getElement() : null;
+  const coords = el && el.querySelector('#pin-coords');
+  if(coords){
+    // Update in place so the popup does not flicker or lose button state while dragging.
+    const c = pinCoordText(ll);
+    coords.textContent = c;
+    const a = el.querySelector('#pin-gmaps');
+    if(a) a.href = 'https://www.google.com/maps/search/?api=1&query=' + c.replace(/ /g,'');
+  } else {
+    droppedPin.setPopupContent(pinPopupHtml(ll));
+  }
+}
+function fallbackCopy(text){
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly','');
+  ta.style.position = 'fixed';
+  ta.style.top = '0';
+  ta.style.left = '-9999px';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  const sel = document.getSelection();
+  const saved = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch(err) { ok = false; }
+  document.body.removeChild(ta);
+  if(saved && sel){ sel.removeAllRanges(); sel.addRange(saved); }
+  return ok;
+}
+function copyPinLocation(btn){
+  if(!droppedPin) return;
+  const text = pinCoordText(droppedPin.getLatLng());
+  function done(ok){
+    if(!btn) return;
+    btn.textContent = ok ? 'Copied!' : 'Copy failed';
+    btn.classList.toggle('copied', ok);
+    clearTimeout(btn._pinTimer);
+    btn._pinTimer = setTimeout(function(){ btn.textContent = 'Copy location'; btn.classList.remove('copied'); }, 1800);
+  }
+  if(navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext){
+    navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(fallbackCopy(text)); });
+  } else {
+    done(fallbackCopy(text));
+  }
+}
+function removeDroppedPin(){
+  if(!droppedPin) return;
+  map.removeLayer(droppedPin);
+  droppedPin = null;
+}
+function dropPinAt(latlng){
+  if(droppedPin){
+    droppedPin.setLatLng(latlng);
+    refreshPinPopup();
+  } else {
+    droppedPin = L.marker(latlng, {icon:dropPinIcon, draggable:true, autoPan:true, pane:'droppedPin', title:'Dropped pin', alt:'Dropped pin', keyboard:true, riseOnHover:true});
+    droppedPin.bindPopup('', {className:'pin-popup-wrap', minWidth:210, maxWidth:260, autoPanPaddingTopLeft:[10,10]});
+    droppedPin.on('drag', refreshPinPopup);
+    droppedPin.on('dragend', function(){ refreshPinPopup(); droppedPin.openPopup(); });
+    droppedPin.addTo(map);
+  }
+  refreshPinPopup();
+  setPinMode(false);
+  droppedPin.openPopup();
+}
+function setPinMode(on){
+  pinMode = !!on;
+  const container = map.getContainer();
+  container.classList.toggle('pin-mode', pinMode);
+  if(pinBtn){
+    pinBtn.classList.toggle('active', pinMode);
+    pinBtn.setAttribute('aria-pressed', pinMode ? 'true' : 'false');
+  }
+  const info = document.getElementById('info');
+  if(pinMode){
+    map.closePopup();
+    info.textContent = droppedPin ? 'Tap map to move pin (tap Pin again to cancel)' : 'Tap map to drop pin (tap Pin again to cancel)';
+  } else {
+    info.textContent = lastStatusText;
+  }
+}
+const PinControl = L.Control.extend({
+  options:{position:'topright'},
+  onAdd:function(){
+    const b = L.DomUtil.create('button','pin-btn');
+    b.type = 'button';
+    b.id = 'pin-toggle';
+    b.title = 'Drop a pin and copy its location';
+    b.setAttribute('aria-label','Drop a pin and copy its location');
+    b.setAttribute('aria-pressed','false');
+    b.innerHTML = '<svg width="16" height="20" viewBox="0 0 32 42" aria-hidden="true"><path d="M16 41C16 41 3 25.5 3 15.5a13 13 0 0 1 26 0C29 25.5 16 41 16 41z" fill="currentColor" stroke="currentColor"/><circle cx="16" cy="15.5" r="5.5" fill="#fff"/></svg><span>Pin</span>';
+    L.DomEvent.disableClickPropagation(b);
+    L.DomEvent.on(b, 'click', function(e){ L.DomEvent.stop(e); setPinMode(!pinMode); });
+    L.DomEvent.on(b, 'dblclick', L.DomEvent.stopPropagation);
+    pinBtn = b;
+    return b;
+  }
+});
+map.addControl(new PinControl());
+// In pin mode, a tap anywhere (including on WIA/WMA polygons or score dots) drops the pin instead of opening that popup.
+// Capture phase on the map container: WIA/WMA/prospect polygons and score dots do not pass their
+// clicks up to the map, so listening on the map itself would miss taps on those shapes.
+function pinEventLatLng(e){
+  return map.mouseEventToLatLng(e.changedTouches ? e.changedTouches[0] : e);
+}
+function pinEventOnControl(e){
+  const t = e.target;
+  return !!(t && t.closest && (t.closest('.leaflet-control') || t.closest('.leaflet-popup')));
+}
+map.getContainer().addEventListener('click', function(e){
+  if(!pinMode || pinEventOnControl(e)) return;
+  L.DomEvent.stop(e);
+  dropPinAt(pinEventLatLng(e));
+}, true);
+map.on('popupopen', function(e){
+  if(pinMode && droppedPin && e.popup !== droppedPin.getPopup()) map.closePopup(e.popup);
+  const el = e.popup.getElement();
+  if(!el || !el.querySelector('.pin-popup')) return;
+  L.DomEvent.disableClickPropagation(el);
+  const copy = el.querySelector('#pin-copy');
+  const remove = el.querySelector('#pin-remove');
+  if(copy) copy.onclick = function(ev){ ev.preventDefault(); ev.stopPropagation(); copyPinLocation(copy); };
+  if(remove) remove.onclick = function(ev){ ev.preventDefault(); ev.stopPropagation(); removeDroppedPin(); };
+});
+// Desktop: right-click drops or moves the pin directly.
+map.getContainer().addEventListener('contextmenu', function(e){
+  if(pinEventOnControl(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  dropPinAt(pinEventLatLng(e));
+}, true);
 const loadState = {wia:'loading', trail:'loading', wma:'loading', roads:'loading', lakes:'loading'};
 const loadCounts = {wia:0, trail:0, wma:0, roads:0, lakes:0};
 function updateStatus(){
@@ -700,7 +888,7 @@ function updateStatus(){
   else text += ' Road names unavailable (sites are unaffected).';
   if(loaded.length) text += ' Green=WIA, orange=WMA, purple dashed=access trails.';
   if(loadState.roads==='ok') text += ' Road names show when zoomed in.';
-  document.getElementById('info').textContent = text;
+  setStatusText(text);
 }
 function loadSiteLayer(key, promise, layer, addToMap){
   promise.then(function(data){
