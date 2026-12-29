@@ -92,6 +92,16 @@
   .pin-popup button.pin-remove{background:#fff;color:#a32020;border-color:#c9c9c9}
   .pin-popup button.pin-copy.copied{background:#1e8449;border-color:#1e8449}
   .pin-popup .pin-note{margin-top:6px;color:#555;font-size:11.5px}
+
+  /* Live GPS location dot + accuracy ring */
+  .recenter{padding:0;color:#222}
+  .recenter.refreshing{background:#dbe9ff;color:#1a56c4;animation:gps-pulse 1s ease-in-out infinite}
+  @keyframes gps-pulse{0%,100%{opacity:1}50%{opacity:.45}}
+  .gps-accuracy{pointer-events:none}
+  .gps-popup{font:13px/1.4 sans-serif;min-width:170px}
+  .gps-popup b{display:block;margin-bottom:2px}
+  .gps-popup .gps-coords{font:bold 15px/1.3 ui-monospace,Menlo,Consolas,monospace;user-select:all;-webkit-user-select:all;margin:2px 0 4px;white-space:nowrap}
+  .gps-popup .gps-meta{color:#444}
 </style>
 </head>
 <body>
@@ -681,21 +691,170 @@ function chooseSearchHit(hit){
     searchUi.input.blur();
   }
 }
-map.locate({setView:true, maxZoom:13, enableHighAccuracy:true});
-map.on('locationfound', function(e){
-  L.circleMarker(e.latlng,{radius:8,color:'#1a73e8',fillColor:'#1a73e8',fillOpacity:.9,weight:2}).addTo(map)
-    .bindPopup('You are here').openPopup();
-  setStatusText('GPS locked. Toggle layers above.');
+// ---- Live GPS: one blue location dot + one accuracy ring, kept up to date by watchPosition. ----
+// Show the region right away while the first GPS fix is pending.
+map.setView([44.7,-95.1], 10);
+map.createPane('gpsAccuracy');
+map.getPane('gpsAccuracy').style.zIndex = 615;
+map.getPane('gpsAccuracy').style.pointerEvents = 'none';
+map.createPane('gpsDot');
+map.getPane('gpsDot').style.zIndex = 625;
+const GPS_OPTS = {enableHighAccuracy:true, maximumAge:0, timeout:15000};
+let gpsDot = null;          // single reusable blue dot
+let gpsRing = null;         // single reusable accuracy circle
+let gpsWatchId = null;
+let gpsLastFix = null;      // {latlng, accuracy, time}
+let gpsFirstFixDone = false;
+let gpsDenied = false;
+let gpsRefreshing = false;
+let gpsStatusNote = '';   // kept on the status line so layer-load messages do not hide it
+let gpsRefreshTimer = null;
+let gpsBtn = null;
+function gpsAccText(acc){
+  if(typeof acc !== 'number' || !isFinite(acc)) return 'unknown';
+  const m = Math.round(acc);
+  return '\u00b1' + m + ' m (' + Math.round(acc * 3.28084) + ' ft)';
+}
+function gpsPopupHtml(){
+  if(!gpsLastFix) return '';
+  const ll = gpsLastFix.latlng;
+  const t = gpsLastFix.time.toLocaleTimeString([], {hour:'numeric', minute:'2-digit', second:'2-digit'});
+  return '<div class="gps-popup"><b>Your location</b>'+
+    '<div class="gps-coords">'+ll.lat.toFixed(5)+', '+ll.lng.toFixed(5)+'</div>'+
+    '<div class="gps-meta">Accuracy '+gpsAccText(gpsLastFix.accuracy)+'</div>'+
+    '<div class="gps-meta">Updated '+t+'</div></div>';
+}
+function setGpsRefreshing(on){
+  gpsRefreshing = !!on;
+  clearTimeout(gpsRefreshTimer);
+  if(gpsBtn) gpsBtn.classList.toggle('refreshing', gpsRefreshing);
+  if(gpsRefreshing){
+    // Safety: never leave the button pulsing if no callback ever arrives.
+    gpsRefreshTimer = setTimeout(function(){ setGpsRefreshing(false); }, GPS_OPTS.timeout + 2000);
+  }
+}
+function applyGpsFix(pos, opts){
+  opts = opts || {};
+  const c = pos.coords;
+  if(!c || !isFinite(c.latitude) || !isFinite(c.longitude)) return;
+  const ll = L.latLng(c.latitude, c.longitude);
+  const acc = (typeof c.accuracy === 'number' && isFinite(c.accuracy)) ? Math.max(0, c.accuracy) : 0;
+  gpsLastFix = {latlng: ll, accuracy: c.accuracy, time: new Date(pos.timestamp || Date.now())};
+  gpsDenied = false;
+  if(!gpsDot){
+    gpsRing = L.circle(ll, {radius: acc, pane:'gpsAccuracy', interactive:false, className:'gps-accuracy',
+      color:'#1a73e8', weight:1, opacity:.5, fillColor:'#4da3ff', fillOpacity:.15});
+    gpsRing.addTo(map);
+    gpsDot = L.circleMarker(ll, {radius:8, pane:'gpsDot', className:'gps-dot',
+      color:'#ffffff', weight:3, opacity:1, fillColor:'#1a73e8', fillOpacity:1});
+    gpsDot.bindPopup('', {className:'gps-popup-wrap'});
+    gpsDot.on('popupopen', function(){ gpsDot.setPopupContent(gpsPopupHtml()); });
+    gpsDot.addTo(map);
+  } else {
+    // Move the same dot and ring in place; never add new ones.
+    gpsDot.setLatLng(ll);
+    gpsRing.setLatLng(ll);
+    gpsRing.setRadius(acc);
+    const popup = gpsDot.getPopup();
+    if(popup && popup.isOpen()) gpsDot.setPopupContent(gpsPopupHtml());
+  }
+  const first = !gpsFirstFixDone;
+  gpsFirstFixDone = true;
+  const wasRefreshing = gpsRefreshing;
+  if(wasRefreshing) setGpsRefreshing(false);
+  const accShort = (typeof c.accuracy === 'number' && isFinite(c.accuracy)) ? ' (\u00b1' + Math.round(c.accuracy) + ' m)' : '';
+  if(opts.recenter){
+    map.setView(ll, Math.max(map.getZoom(), 13));
+    gpsStatusNote = 'GPS refreshed' + accShort + '.';
+    setStatusText(gpsStatusNote);
+  } else if(first){
+    map.setView(ll, Math.max(map.getZoom(), 13));
+    gpsStatusNote = 'GPS live' + accShort + '.';
+    setStatusText(gpsStatusNote);
+  } else if(wasRefreshing){
+    gpsStatusNote = 'GPS live' + accShort + '.';
+    setStatusText(gpsStatusNote);
+  }
+  // Later live updates only move the dot; the map view and status stay as the user left them.
+}
+function gpsErrorText(err){
+  const code = err && err.code;
+  if(code === 1) return 'GPS permission denied. Allow location for this site to see where you are. Layers still load.';
+  if(code === 3) return gpsLastFix ? 'GPS timed out. Tap \u25ce to try again.' : 'GPS timed out. Tap \u25ce to try again. Layers still load.';
+  if(code === 2) return gpsLastFix ? 'GPS signal unavailable right now. Tap \u25ce to try again.' : 'GPS unavailable. Drag the map manually or tap \u25ce to retry. Layers still load.';
+  return 'GPS unavailable. Drag the map manually. Layers still load.';
+}
+function onGpsError(err){
+  if(err && err.code === 1) gpsDenied = true;
+  const wasRefreshing = gpsRefreshing;
+  setGpsRefreshing(false);
+  // Keep showing the last known dot; only report the problem.
+  if(gpsLastFix && !wasRefreshing && !(err && err.code === 1)) return;
+  gpsStatusNote = gpsErrorText(err);
+  setStatusText(gpsStatusNote);
+}
+function stopGpsWatch(){
+  if(gpsWatchId !== null && navigator.geolocation){
+    try { navigator.geolocation.clearWatch(gpsWatchId); } catch(e) {}
+  }
+  gpsWatchId = null;
+}
+function startGpsWatch(){
+  if(!navigator.geolocation){
+    gpsStatusNote = 'GPS is not supported in this browser. Drag the map manually. Layers still load.';
+    setStatusText(gpsStatusNote);
+    return;
+  }
+  stopGpsWatch();
+  try {
+    gpsWatchId = navigator.geolocation.watchPosition(
+      function(pos){ applyGpsFix(pos); },
+      function(err){ onGpsError(err); },
+      GPS_OPTS);
+  } catch(e) {
+    gpsWatchId = null;
+    onGpsError(null);
+  }
+}
+function refreshGps(){
+  if(!navigator.geolocation){
+    setStatusText('GPS is not supported in this browser. Drag the map manually.');
+    return;
+  }
+  setGpsRefreshing(true);
+  setStatusText('Refreshing GPS\u2026');
+  // Restart the watch: unsticks stalled watches after backgrounding or weak signal.
+  startGpsWatch();
+  // And force an immediate fresh fix, then re-center on it.
+  try {
+    navigator.geolocation.getCurrentPosition(
+      function(pos){ applyGpsFix(pos, {recenter:true}); },
+      function(err){ onGpsError(err); },
+      GPS_OPTS);
+  } catch(e) {
+    onGpsError(null);
+  }
+}
+startGpsWatch();
+document.addEventListener('visibilitychange', function(){
+  // Phone woke / tab came back: quietly resume live tracking.
+  if(document.visibilityState === 'visible' && !gpsDenied) startGpsWatch();
 });
-map.on('locationerror', function(){
-  setStatusText('GPS unavailable — drag map manually. Layers still load.');
-  map.setView([44.7,-95.1],10);
+window.addEventListener('pageshow', function(e){
+  if(e.persisted && !gpsDenied) startGpsWatch();
 });
 const Recenter = L.Control.extend({
   onAdd:function(){
     const b=L.DomUtil.create('button','recenter');
-    b.title='Re-center on GPS'; b.innerHTML='◎';
-    L.DomEvent.on(b,'click',function(){map.locate({setView:true,maxZoom:13,enableHighAccuracy:true});});
+    b.type='button';
+    b.title='Refresh GPS and re-center';
+    b.setAttribute('aria-label','Refresh GPS and re-center');
+    b.innerHTML='◎';
+    L.DomEvent.disableClickPropagation(b);
+    L.DomEvent.disableScrollPropagation(b);
+    L.DomEvent.on(b,'dblclick', L.DomEvent.stopPropagation);
+    L.DomEvent.on(b,'click',function(e){ L.DomEvent.stop(e); refreshGps(); });
+    gpsBtn = b;
     return b;
   }
 });
@@ -888,6 +1047,7 @@ function updateStatus(){
   else text += ' Road names unavailable (sites are unaffected).';
   if(loaded.length) text += ' Green=WIA, orange=WMA, purple dashed=access trails.';
   if(loadState.roads==='ok') text += ' Road names show when zoomed in.';
+  if(gpsStatusNote) text += ' ' + gpsStatusNote;
   setStatusText(text);
 }
 function loadSiteLayer(key, promise, layer, addToMap){
