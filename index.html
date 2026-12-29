@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>MN WIA / WMA Hunt Map</title>
+<title>MN WIA / WMA / WPA Hunt Map</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 <style>
   html,body,#map{height:100%;margin:0;padding:0}
@@ -14,6 +14,7 @@
   .info{position:absolute;bottom:10px;left:10px;z-index:1000;background:rgba(255,255,255,.92);border-radius:8px;padding:6px 10px;font:12px/1.4 sans-serif;max-width:70vw;box-shadow:0 1px 5px rgba(0,0,0,.3)}
   .wia{fill:#2ecc71;fill-opacity:.25;stroke:#1e8449;stroke-width:2}
   .wma{fill:#e67e22;fill-opacity:.18;stroke:#d35400;stroke-width:1.5}
+  .wpa{fill:#00bcd4;fill-opacity:.32;stroke:#006978;stroke-width:2}
   .trail{stroke:#8e44ad;stroke-width:3;stroke-dasharray:6 4}
   .road{stroke:#555;stroke-width:1.5}
   .road-label{color:#222;font-weight:bold;white-space:nowrap;background:transparent;border:none;width:auto!important;height:auto!important;text-shadow:1px 1px 0 #fff,-1px -1px 0 #fff,1px -1px 0 #fff,-1px 1px 0 #fff}
@@ -37,6 +38,7 @@
   .tag{flex:none;font-size:11px;font-weight:bold;border-radius:4px;padding:2px 6px;color:#fff}
   .tag-wia{background:#1e8449}
   .tag-wma{background:#d35400}
+  .tag-wpa{background:#007c91}
   .tag-road{background:#555}
   .tag-lake{background:#1f6aa5}
 
@@ -109,18 +111,36 @@
 <div class="info" id="info">Loading layers…</div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const BB = {xmin:300000,ymin:4880000,xmax:480000,ymax:5020000};
+const BB = {xmin:220000,ymin:4880000,xmax:480000,ymax:5020000};
 const qs = p => Object.entries(p).map(([k,v])=>k+'='+encodeURIComponent(v)).join('&');
+// Follows ArcGIS paging (exceededTransferLimit) until every feature in the map box is loaded.
+async function fetchAllPages(makeUrl, label){
+  const features = [];
+  let offset = 0;
+  for(let page = 0; page < 50; page++){
+    const r = await fetch(makeUrl(offset));
+    if(!r.ok) throw new Error(label+' → '+r.status);
+    const gj = await r.json();
+    if(!gj || !Array.isArray(gj.features)) throw new Error(label+' → unexpected response');
+    features.push.apply(features, gj.features);
+    const more = gj.exceededTransferLimit || (gj.properties && gj.properties.exceededTransferLimit);
+    if(!more || gj.features.length === 0) return {type:'FeatureCollection', features:features};
+    offset += gj.features.length;
+  }
+  console.warn(label+': stopped paging after 50 pages');
+  return {type:'FeatureCollection', features:features};
+}
 async function fetchGeo(base, layer){
-  const url = base + '/' + layer + '/query?' + qs({
-    where:'1=1',
-    geometry: BB.xmin+','+BB.ymin+','+BB.xmax+','+BB.ymax,
-    geometryType:'esriGeometryEnvelope', inSR:26915, spatialRel:'esriSpatialRelIntersects',
-    outSR:4326, f:'geojson', outFields:'*', returnGeometry:true
-  });
-  const r = await fetch(url);
-  if(!r.ok) throw new Error(base+' layer '+layer+' → '+r.status);
-  return r.json();
+  return fetchAllPages(function(offset){
+    const p = {
+      where:'1=1',
+      geometry: BB.xmin+','+BB.ymin+','+BB.xmax+','+BB.ymax,
+      geometryType:'esriGeometryEnvelope', inSR:26915, spatialRel:'esriSpatialRelIntersects',
+      outSR:4326, f:'geojson', outFields:'*', returnGeometry:true
+    };
+    if(offset) p.resultOffset = offset;
+    return base + '/' + layer + '/query?' + qs(p);
+  }, base+' layer '+layer);
 }
 const map = L.map('map',{zoomControl:false});
 L.control.zoom({position:'topright'}).addTo(map);
@@ -181,6 +201,23 @@ layers.wma = L.geoJSON(null,{
   }
 });
 overlays['Wildlife Management Areas'] = layers.wma;
+// Federal Waterfowl Production Areas (USFWS fee-title land, open to public hunting), bundled as wpa.geojson.
+function wpaPopup(p){
+  let html = '<b>'+esc(p.name || 'Waterfowl Production Area')+'</b>'+
+    '<br>Type: Waterfowl Production Area (Federal / USFWS)';
+  if(p.county) html += '<br>County: '+esc(p.county);
+  if(p.acres!=null && p.acres!=='' && isFinite(Number(p.acres))) html += '<br>Acres: '+esc(Math.round(Number(p.acres)));
+  if(p.district) html += '<br>Managed by: '+esc(p.district);
+  html += '<br><span style="color:#444">Federal WPAs are open to public hunting; non-toxic shot is required.</span>';
+  return html;
+}
+layers.wpa = L.geoJSON(null,{
+  style:{className:'wpa'},
+  onEachFeature:function(f,l){
+    l.bindPopup(wpaPopup(f.properties||{}));
+  }
+});
+overlays['Waterfowl Production Areas'] = layers.wpa;
 const roadLabels = L.layerGroup();
 const dualRoads = [];
 layers.road = L.geoJSON(null,{
@@ -235,7 +272,7 @@ function refreshRoadLabels(){
 map.on('zoomend moveend overlayadd overlayremove', refreshRoadLabels);
 
 async function fetchDualRoads(){
-  const query = '[out:json][timeout:60];(way["highway"]["name"]["alt_name"](44.05,-96.05,45.33,-94.20);way["highway"]["name"]["name_1"](44.05,-96.05,45.33,-94.20););out tags geom;';
+  const query = '[out:json][timeout:60];(way["highway"]["name"]["alt_name"](44.05,-96.60,45.33,-94.20);way["highway"]["name"]["name_1"](44.05,-96.60,45.33,-94.20););out tags geom;';
   const r = await fetch('https://overpass-api.de/api/interpreter', {
     method:'POST',
     headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},
@@ -270,21 +307,17 @@ layers.lake = L.geoJSON(null,{
 });
 // Named Lakes is not a map layer or toggle; its data is kept only so lake search can zoom to a lake.
 function fetchLakes(){
-  const url = 'https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/water_dnr_hydrography/FeatureServer/1/query?' + qs({
-    where:"wb_class IN ('Lake or Pond','Reservoir','Mine Pit Lake') AND pw_basin_name IS NOT NULL AND pw_basin_name <> '' AND pw_basin_name <> 'Unnamed' AND (sub_flag IS NULL OR sub_flag <> 'Y')",
-    geometry: BB.xmin+','+BB.ymin+','+BB.xmax+','+BB.ymax,
-    geometryType:'esriGeometryEnvelope', inSR:26915, spatialRel:'esriSpatialRelIntersects',
-    outSR:4326, f:'geojson', outFields:'pw_basin_name,acres,cty_name', returnGeometry:true,
-    geometryPrecision:5, maxAllowableOffset:0.0003
-  });
-  return fetch(url).then(function(r){
-    if(!r.ok) throw new Error('lakes → '+r.status);
-    return r.json();
-  }).then(function(gj){
-    if(!gj || !Array.isArray(gj.features)) throw new Error('lakes → unexpected response');
-    if(gj.exceededTransferLimit) console.warn('lakes: transfer limit exceeded, some lakes missing');
-    return gj;
-  });
+  return fetchAllPages(function(offset){
+    const p = {
+      where:"wb_class IN ('Lake or Pond','Reservoir','Mine Pit Lake') AND pw_basin_name IS NOT NULL AND pw_basin_name <> '' AND pw_basin_name <> 'Unnamed' AND (sub_flag IS NULL OR sub_flag <> 'Y')",
+      geometry: BB.xmin+','+BB.ymin+','+BB.xmax+','+BB.ymax,
+      geometryType:'esriGeometryEnvelope', inSR:26915, spatialRel:'esriSpatialRelIntersects',
+      outSR:4326, f:'geojson', outFields:'pw_basin_name,acres,cty_name', returnGeometry:true,
+      geometryPrecision:5, maxAllowableOffset:0.0003
+    };
+    if(offset) p.resultOffset = offset;
+    return 'https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/water_dnr_hydrography/FeatureServer/1/query?' + qs(p);
+  }, 'lakes');
 }
 
 map.createPane('prospects');
@@ -342,7 +375,7 @@ scoreLegend.onAdd = function(){
     '<div><i style="background:#b2182b;border-radius:50%"></i>Higher (60–69)</div>'+
     '<div><i style="background:#ef8a62;border-radius:50%"></i>Middle (40–59)</div>'+
     '<div><i style="background:#fddbc7;border-radius:50%"></i>Lower (0–39)</div>'+
-    '<div class="note note-full">Scores WIA sites and WMAs by crops and cover within 1 mile, plus the 2026 pheasant prospects and nearby open water. The score estimates 2026 crops from the 2025 crop map using the observed 2024-to-2025 rotation rates. Higher means more nearby corn or small grains together with grassland or wetland. Soybeans count as weaker food. A little nearby open water (lakes, ponds, rivers) adds a small bonus of up to 10%. This is not a bird count or measured productivity.</div>'+
+    '<div class="note note-full">Scores WIA sites, WMAs, and WPAs by crops and cover within 1 mile, plus the 2026 pheasant prospects and nearby open water. The score estimates 2026 crops from the 2025 crop map using the observed 2024-to-2025 rotation rates. Higher means more nearby corn or small grains together with grassland or wetland. Soybeans count as weaker food. A little nearby open water (lakes, ponds, rivers) adds a small bonus of up to 10%. This is not a bird count or measured productivity.</div>'+
     '<div class="note note-short">Estimated 2026 crops (from 2025 map and rotation rates), cover, prospects, nearby water. Not a bird count.</div>';
   L.DomEvent.disableClickPropagation(div);
   return div;
@@ -350,7 +383,7 @@ scoreLegend.onAdd = function(){
 
 let scoreData = null;
 function scoreFor(kind, id){
-  if(!scoreData || id==null) return null;
+  if(!scoreData || id==null || !scoreData[kind]) return null;
   return scoreData[kind][String(id)] || null;
 }
 function scoreHtml(kind, id){
@@ -374,6 +407,10 @@ function refreshSitePopups(){
   layers.wma.eachLayer(function(l){
     const p = (l.feature && l.feature.properties) || {};
     l.setPopupContent(wmaPopup(p) + scoreHtml('wma', p.OBJECTID));
+  });
+  layers.wpa.eachLayer(function(l){
+    const p = (l.feature && l.feature.properties) || {};
+    l.setPopupContent(wpaPopup(p) + scoreHtml('wpa', p.id));
   });
 }
 let scoreMin = 0;
@@ -402,14 +439,16 @@ function addScoreMarkers(){
       const m = L.circleMarker([sc.lat, sc.lon], {
         pane:'scores', radius:7, color:'#333', weight:1, fillColor:color, fillOpacity:0.92
       });
-      const title = kind==='wia' ? (p.map_title||p.map_label_||'WIA Site') : (p.name||'WMA');
-      m.bindPopup('<b>'+esc(title)+'</b>'+scoreHtml(kind, p[idKey]));
+      const title = kind==='wia' ? (p.map_title||p.map_label_||'WIA Site') : (p.name||(kind==='wpa'?'Waterfowl Production Area':'WMA'));
+      const kindLabel = kind==='wpa' ? '<br>Waterfowl Production Area (Federal / USFWS)'+(p.county?' · '+esc(p.county)+' County':'') : '';
+      m.bindPopup('<b>'+esc(title)+'</b>'+kindLabel+scoreHtml(kind, p[idKey]));
       scoreMarkers.push({marker:m, score:Number(sc.score)});
       m.addTo(scoreLayer);
     });
   }
   if(loadState.wia==='ok') add('wia', layers.wia, 'objectid');
   if(loadState.wma==='ok') add('wma', layers.wma, 'OBJECTID');
+  if(loadState.wpa==='ok') add('wpa', layers.wpa, 'id');
   applyScoreFilter();
 }
 
@@ -514,8 +553,8 @@ const SearchControl = L.Control.extend({
     const input = L.DomUtil.create('input','', row);
     input.type = 'text';
     input.id = 'hunt-search-input';
-    input.placeholder = 'Search WIA, WMA, road, lake';
-    input.setAttribute('aria-label','Search WIA sites, WMAs, county roads, and lakes');
+    input.placeholder = 'Search WIA, WMA, WPA, road, lake';
+    input.setAttribute('aria-label','Search WIA sites, WMAs, WPAs, county roads, and lakes');
     input.setAttribute('autocomplete','off');
     input.setAttribute('autocorrect','off');
     input.setAttribute('autocapitalize','off');
@@ -584,6 +623,12 @@ function collectSearchHits(query){
       add(l, layers.wma, 'WMA', p.name || p.unit_name || 'WMA', bits.join(' · '), [p.name, p.unit_name, p.nearest_town]);
     });
   }
+  if(loadState.wpa === 'ok'){
+    layers.wpa.eachLayer(function(l){
+      const p = (l.feature && l.feature.properties) || {};
+      add(l, layers.wpa, 'WPA', p.name || 'Waterfowl Production Area', 'Waterfowl Production Area' + (p.county ? ' · ' + p.county + ' County' : ''), [p.name, p.county ? p.county + ' County WPA' : '']);
+    });
+  }
   if(loadState.roads === 'ok'){
     layers.road.eachLayer(function(l){
       const p = (l.feature && l.feature.properties) || {};
@@ -607,12 +652,14 @@ function searchNotes(){
   const pending = [];
   if(loadState.wia === 'loading') pending.push('WIA sites');
   if(loadState.wma === 'loading') pending.push('WMAs');
+  if(loadState.wpa === 'loading') pending.push('WPAs');
   if(loadState.roads === 'loading') pending.push('roads');
   if(loadState.lakes === 'loading') pending.push('lakes');
   if(pending.length) notes.push('Still loading: ' + pending.join(', ') + '.');
   const failed = [];
   if(loadState.wia === 'error') failed.push('WIA sites');
   if(loadState.wma === 'error') failed.push('WMAs');
+  if(loadState.wpa === 'error') failed.push('WPAs');
   if(loadState.roads === 'error') failed.push('roads');
   if(loadState.lakes === 'error') failed.push('lakes');
   if(failed.length) notes.push('Could not load: ' + failed.join(', ') + '.');
@@ -1029,12 +1076,12 @@ map.getContainer().addEventListener('contextmenu', function(e){
   e.stopPropagation();
   dropPinAt(pinEventLatLng(e));
 }, true);
-const loadState = {wia:'loading', trail:'loading', wma:'loading', roads:'loading', lakes:'loading'};
-const loadCounts = {wia:0, trail:0, wma:0, roads:0, lakes:0};
+const loadState = {wia:'loading', trail:'loading', wma:'loading', wpa:'loading', roads:'loading', lakes:'loading'};
+const loadCounts = {wia:0, trail:0, wma:0, wpa:0, roads:0, lakes:0};
 function updateStatus(){
-  const names = {wia:'WIA sites', trail:'trails', wma:'WMAs'};
+  const names = {wia:'WIA sites', trail:'trails', wma:'WMAs', wpa:'WPAs'};
   const loaded = [], pending = [], failed = [];
-  ['wia','trail','wma'].forEach(function(k){
+  ['wia','trail','wma','wpa'].forEach(function(k){
     if(loadState[k]==='ok') loaded.push(loadCounts[k]+' '+names[k]);
     else if(loadState[k]==='loading') pending.push(names[k]);
     else failed.push(names[k]);
@@ -1045,7 +1092,7 @@ function updateStatus(){
   if(loadState.roads==='ok') text += ' '+loadCounts.roads+' dual-named roads.';
   else if(loadState.roads==='loading') text += ' Road names still loading.';
   else text += ' Road names unavailable (sites are unaffected).';
-  if(loaded.length) text += ' Green=WIA, orange=WMA, purple dashed=access trails.';
+  if(loaded.length) text += ' Green=WIA, orange=WMA, teal=WPA, purple dashed=access trails.';
   if(loadState.roads==='ok') text += ' Road names show when zoomed in.';
   if(gpsStatusNote) text += ' ' + gpsStatusNote;
   setStatusText(text);
@@ -1058,7 +1105,7 @@ function loadSiteLayer(key, promise, layer, addToMap){
     loadState[key] = 'ok';
     updateStatus();
     refreshSearch();
-    if(key==='wia' || key==='wma'){ refreshSitePopups(); addScoreMarkers(); }
+    if(key==='wia' || key==='wma' || key==='wpa'){ refreshSitePopups(); addScoreMarkers(); }
   }).catch(function(err){
     console.error(err);
     loadState[key] = 'error';
@@ -1079,6 +1126,13 @@ fetchLakes().then(function(data){
 loadSiteLayer('wia', fetchGeo('https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/bdry_dnr_walk_in_access_sites/FeatureServer',0), layers.wia, true);
 loadSiteLayer('trail', fetchGeo('https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_dnr/struc_dnr_walk_in_access_trails/FeatureServer',0), layers.trail, false);
 loadSiteLayer('wma', fetchGeo('https://arcgis.metc.state.mn.us/arcgis/rest/services/LPH/Parks_GDRS/MapServer',2), layers.wma, true);
+loadSiteLayer('wpa', fetch('wpa.geojson').then(function(r){
+  if(!r.ok) throw new Error('wpa → '+r.status);
+  return r.json();
+}).then(function(gj){
+  if(!gj || !Array.isArray(gj.features)) throw new Error('wpa → unexpected response');
+  return gj;
+}), layers.wpa, true);
 fetchDualRoads().then(function(data){
   layers.road.addData(data);
   layers.roadGroup.addTo(map);
